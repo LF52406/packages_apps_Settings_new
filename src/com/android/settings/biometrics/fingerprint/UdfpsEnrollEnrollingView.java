@@ -21,6 +21,7 @@ import android.animation.ObjectAnimator;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.content.res.TypedArray;
+import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Point;
 import android.graphics.Rect;
@@ -32,27 +33,35 @@ import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Display;
 import android.view.DisplayInfo;
+import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.Surface;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.WindowMetrics;
 import android.view.accessibility.AccessibilityManager;
+import android.view.animation.DecelerateInterpolator;
+import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import androidx.annotation.ColorInt;
 import androidx.annotation.LayoutRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.VisibleForTesting;
 
 import com.android.settings.R;
+import com.android.settings.biometrics.BiometricUtils;
 import com.android.settings.flags.Flags;
 import com.android.systemui.biometrics.UdfpsUtils;
 import com.android.systemui.biometrics.shared.model.UdfpsOverlayParams;
 
+import com.google.android.setupcompat.template.FooterBarMixin;
 import com.google.android.setupdesign.GlifLayout;
 import com.google.android.setupdesign.view.BottomScrollView;
 
@@ -62,6 +71,8 @@ import java.util.Locale;
  * View for udfps enrolling.
  */
 public class UdfpsEnrollEnrollingView extends GlifLayout {
+
+    private static final int RING_MARGIN_DP = 16;
 
     private final UdfpsUtils mUdfpsUtils;
     private final Context mContext;
@@ -76,9 +87,12 @@ public class UdfpsEnrollEnrollingView extends GlifLayout {
     private UdfpsEnrollView mUdfpsEnrollView;
     private View mHeaderView;
     private TextView mSideSkipTextView;
+    private View mIllustrationLottie;
+    private boolean mRingResizePending;
     private AccessibilityManager mAccessibilityManager;
 
     private ObjectAnimator mHeaderScrollAnimator;
+    private boolean mIsUdfpsLocationLow;
 
     public UdfpsEnrollEnrollingView(Context context, AttributeSet attrs) {
         super(context, attrs);
@@ -100,6 +114,7 @@ public class UdfpsEnrollEnrollingView extends GlifLayout {
         mHeaderView = findViewById(com.google.android.setupdesign.R.id.sud_landscape_header_area);
         mUdfpsEnrollView = findViewById(R.id.udfps_animation_view);
         mSideSkipTextView = findViewById(R.id.side_skip_button);
+        mIllustrationLottie = findViewById(R.id.illustration_lottie);
     }
 
     @Override
@@ -268,6 +283,7 @@ public class UdfpsEnrollEnrollingView extends GlifLayout {
             UdfpsEnrollHelper udfpsEnrollHelper,
             AccessibilityManager accessibilityManager) {
         mAccessibilityManager = accessibilityManager;
+        mIsUdfpsLocationLow = BiometricUtils.isUdfpsLocationLow(mContext, udfpsProps);
         initUdfpsEnrollView(udfpsProps, udfpsEnrollHelper);
 
         if (!mIsLandscape) {
@@ -279,6 +295,39 @@ public class UdfpsEnrollEnrollingView extends GlifLayout {
         setOnHoverListener();
     }
 
+    @Override
+    public int getFooterBackgroundColor() {
+        return mIsUdfpsLocationLow && !mIsLandscape
+                ? Color.TRANSPARENT : super.getFooterBackgroundColor();
+    }
+
+    @Override
+    public int getFooterBarMoreToScrollBackgroundColor() {
+        return mIsUdfpsLocationLow && !mIsLandscape
+                ? Color.TRANSPARENT : super.getFooterBarMoreToScrollBackgroundColor();
+    }
+
+    void setSecondaryButtonBackground(@ColorInt int color) {
+        // Set the button background only when the button is not under udfps overlay to avoid UI
+        // overlap.
+        if (!mIsLandscape || mShouldUseReverseLandscape) {
+            return;
+        }
+        final Button secondaryButtonView =
+                getMixin(FooterBarMixin.class).getSecondaryButtonView();
+        secondaryButtonView.setBackgroundColor(color);
+        if (mRotation == Surface.ROTATION_90) {
+            secondaryButtonView.setGravity(Gravity.START);
+        } else {
+            secondaryButtonView.setGravity(Gravity.END);
+        }
+        mHeaderView.post(() -> {
+            secondaryButtonView.setLayoutParams(
+                    new LinearLayout.LayoutParams(mHeaderView.getMeasuredWidth(),
+                            ViewGroup.LayoutParams.WRAP_CONTENT));
+        });
+    }
+
     void showSideSkipButton(@NonNull View.OnClickListener onClickListener) {
         if (mIsLandscape || mSideSkipTextView == null) {
             return;
@@ -286,6 +335,111 @@ public class UdfpsEnrollEnrollingView extends GlifLayout {
         mSideSkipTextView.setOnClickListener(onClickListener);
         mSideSkipTextView.setVisibility(View.VISIBLE);
         mSideSkipTextView.bringToFront();
+
+        // Sensors sit anywhere from low on the screen, where the ring runs into this button and
+        // the navigation bar, to high up, where it runs into the header and hint animation, so
+        // refit the ring whenever any of them is laid out.
+        final View.OnLayoutChangeListener listener = (v, l, t, r, b, ol, ot, or, ob) ->
+                fitRingAndSideSkipButton();
+        for (View view : getRingObstacles()) {
+            if (view != null) {
+                view.addOnLayoutChangeListener(listener);
+            }
+        }
+        mUdfpsEnrollView.addOnLayoutChangeListener(listener);
+        mSideSkipTextView.addOnLayoutChangeListener(listener);
+    }
+
+    /** Views above the sensor that the enroll progress ring must stay below. */
+    private View[] getRingObstacles() {
+        return new View[] {getHeaderTextView(), getDescriptionTextView(), mIllustrationLottie};
+    }
+
+    /**
+     * Sizes the enroll progress ring so it stays below the header, description and hint
+     * animation, above the navigation bar, and clear of the side skip button in its bottom-start
+     * slot. The ring is centered on the sensor and the enroll view is sized to it, so the view's
+     * width is the ring's diameter. Only when the ring is already as small as it can go does the
+     * button move, by the least distance that clears it.
+     */
+    private void fitRingAndSideSkipButton() {
+        final UdfpsOverlayParams params = mUdfpsEnrollView.getOverlayParams();
+        final View button = mSideSkipTextView;
+        if (params == null || mRotation != Surface.ROTATION_0 || button.getHeight() == 0) {
+            return;
+        }
+
+        final int margin = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP,
+                RING_MARGIN_DP, getResources().getDisplayMetrics());
+        final Rect sensor = params.getSensorBounds();
+        final int centerX = sensor.centerX();
+        final int centerY = sensor.centerY();
+        // Taken from the enroll view's state rather than its laid-out width, which can lag a
+        // pending resize and lead to shrinking the ring more than once.
+        final int radius = sensor.width() / 2 + mUdfpsEnrollView.getProgressBarRadius();
+        final int minRadius = sensor.width() / 2 + margin;
+
+        final WindowMetrics windowMetrics = mWindowManager.getCurrentWindowMetrics();
+        final int screenBottom = windowMetrics.getBounds().bottom
+                - windowMetrics.getWindowInsets().getInsets(
+                        WindowInsets.Type.navigationBars()).bottom;
+
+        // Screen location includes the current translation, so remove it to get the home slot.
+        final int[] loc = new int[2];
+        button.getLocationOnScreen(loc);
+        final int left = loc[0];
+        final int right = left + button.getWidth();
+        final int homeTop = loc[1] - (int) button.getTranslationY();
+        final int homeBottom = homeTop + button.getHeight();
+        final int dx = Math.max(0, Math.max(left - centerX, centerX - right));
+        final int dy = Math.max(0, Math.max(homeTop - centerY, centerY - homeBottom));
+        final int distanceToButton = (int) Math.hypot(dx, dy);
+
+        // Visible rects are in window coordinates; shift them by the window's screen offset.
+        getRootView().getLocationOnScreen(loc);
+        final int windowTop = loc[1];
+        final Rect visible = new Rect();
+        int obstaclesBottom = 0;
+        for (View view : getRingObstacles()) {
+            if (view != null && view.getVisibility() == View.VISIBLE
+                    && view.getGlobalVisibleRect(visible)) {
+                obstaclesBottom = Math.max(obstaclesBottom, windowTop + visible.bottom);
+            }
+        }
+
+        final int maxRadius = Math.max(minRadius,
+                Math.min(Math.min(screenBottom - margin - centerY,
+                        centerY - margin - obstaclesBottom), distanceToButton - margin));
+        // The cap is absolute and only ever goes down, so running this again before the
+        // resize lands is harmless.
+        final int maxProgressBarRadius = maxRadius - sensor.width() / 2;
+        if (maxProgressBarRadius < mUdfpsEnrollView.getMaxProgressBarRadius()) {
+            // Resize outside of this layout pass; the relayout calls back in with the new ring.
+            mRingResizePending = true;
+            post(() -> {
+                mRingResizePending = false;
+                mUdfpsEnrollView.capProgressBarRadius(maxProgressBarRadius);
+            });
+            return;
+        }
+
+        float translationY = 0;
+        final int clearRadius = radius + margin;
+        if (distanceToButton < clearRadius) {
+            // Move the button to whichever side of the ring is nearer and still on screen.
+            final int halfChord = (int) Math.sqrt(
+                    (double) clearRadius * clearRadius - (double) dx * dx);
+            final int down = centerY + halfChord - homeTop;
+            final int up = centerY - halfChord - homeBottom;
+            translationY = homeBottom + down <= screenBottom && down < -up ? down : up;
+        }
+        if (button.getTranslationY() != translationY) {
+            button.animate()
+                    .translationY(translationY)
+                    .setDuration(200)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .start();
+        }
     }
 
     private void initUdfpsEnrollView(FingerprintSensorPropertiesInternal udfpsProps,
@@ -339,11 +493,12 @@ public class UdfpsEnrollEnrollingView extends GlifLayout {
 
         // TODO(b/260970216) Instead of hiding the description text view, we should
         //  make the header view scrollable if the text is too long.
-        // If description text view has overlap with udfps progress view, hide it.
+        // If description text view has overlap with udfps progress view, hide it. Wait for any
+        // pending ring resize first, since that may clear the overlap.
         if (!Flags.enrollLayoutTruncateImprovement()) {
             final View descView = getDescriptionTextView();
             getViewTreeObserver().addOnDrawListener(() -> {
-                if (descView.getVisibility() == View.VISIBLE
+                if (descView.getVisibility() == View.VISIBLE && !mRingResizePending
                         && hasOverlap(descView, mUdfpsEnrollView)) {
                     descView.setVisibility(View.GONE);
                 }

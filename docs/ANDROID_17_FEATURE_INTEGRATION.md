@@ -1,58 +1,16 @@
-# Android 17 Settings integration notes
+# Android 17 feature integration
 
-This fork carries separate, feature-scoped Settings changes on top of the
-existing `17.0` branch. Each feature should be reviewed and reverted independently.
+## Upstream MistOS
 
-## Quick Settings style selector
+Use the current Mistify and SystemUI QS selector: Settings.Secure.ax_qs_style (0 = stock Android, 1 = MistOS). The previous local Settings.System.mist_qs_style implementation is superseded. Keep upstream landscape controls and customization. Retain the media host and transient popup guards in the companion framework merge.
 
-- **Settings side:** `QuickSettingsStyleFragment`, notification settings entry,
-  and translated labels. The per-user key is
-  `Settings.System.mist_qs_style` (`0` = MistOS, `1` = standard Android QS).
-- **Required SystemUI side:**
-  [MistOS/stock QS implementation](https://github.com/LF52406/frameworks_base_qpr2/commit/0129f037ef0cbc06cd6fcd3c759b1fb11b2e1d3e).
-  Without this companion, Settings can store the choice but cannot change
-  the control-center layout.
-- **Companion fixes:**
-  [QS/media-popup lifecycle](https://github.com/LF52406/frameworks_base_qpr2/commit/3e2f89ebb9d622f9c996fcda9c0b5deb8b6f1631).
-  Those changes prevent transient SystemUI overlays and detached legacy media
-  hosts from appearing over the new control center.
-- The existing shade-panel mode remains independent of the style selection.
-- **Landscape layout:** [landscape QS header and icon spacing](https://github.com/LF52406/frameworks_base_qpr2/commit/1d149a85544dc88f800ba7fa67e7c3501ee998b3).
+Use upstream Pocket Mode (Settings.System.pocket_judge, config_pocketModeSupported and PocketService). Do not duplicate its preference. Use upstream cellular RAT/IMS/VoLTE indicators rather than the previous local implementations.
 
-## Mobile status bar indicator changes
+## Retained local features
 
-- [Cellular RAT indicators](https://github.com/LF52406/frameworks_base_qpr2/commit/7f4ea6c0efbc1565be8c8c0159d709752099d0d0)
-  track the registered radio technology even when Wi-Fi is the default data path.
-- [IMS / VoLTE status](https://github.com/LF52406/frameworks_base_qpr2/commit/db22927c3dd14ff2a8e04261a9bab936a2c24657)
-  reports IMS registration and VoLTE availability independently of the RAT indicator.
+- Storage Refresh: manual vold GC/TRIM maintenance with real completion callbacks, cooldown and success history. Requires the companion LF52406 frameworks_base_qpr2 merge providing IStorageManager.runIdleMaintenanceWithCallback. This is not file defragmentation.
+- Lock screen quick affordances: prefer installed com.android.wallpaper, fall back to the implicit handler, handle missing activity or permission errors.
+- Security patch date: retain upstream Expressive card design and allow localized security captions and month/year text to wrap. Check large font sizes on device.
+- Per-game network latency remains in XiaomiParts and RMNET in the device/kernel repositories, independent of this Settings fork.
 
-
-## Storage Refresh
-
-- **Settings side:** manual maintenance dashboard, progress/result states,
-  cooldown, translations, and a weekly chart of confirmed successful manual runs.
-- **Required framework side:**
-  [StorageManager maintenance callback](https://github.com/LF52406/frameworks_base_qpr2/commit/c0d03312019790d90c95791b151b3d2b5d9bfb81),
-  which exposes permission-checked `IStorageManager.runIdleMaintenanceWithCallback`.
-- This is vold-backed GC/TRIM maintenance, **not** fragmentation measurement
-  or a claim that a filesystem was defragmented. Keep completion and failure
-  labels tied to actual callback results.
-
-## Pocket Mode
-
-- Settings UI writes `Settings.System.pocket_judge` and is gated by
-  `config_pocketModeSupported`.
-- A compatible system-server pocket-detection service must consume that
-  setting. Settings alone cannot implement pocket detection.
-
-## Security patch date layout
-
-- The about-phone layout adjustment is a standalone Settings-only change
-  for localized text lengths and large font sizes.
-
-## Distinct floating-window implementation
-
-[LMOFreeform for Android 17](https://github.com/LF52406/packages_apps_LMOFreeform/commit/50ca291586106b3da57c6bb0ebc0d1c77499d3ec)
-implements virtual-display-backed floating **application** windows. It is
-different from the SystemUI media/popup overlays and is not required for the
-QS style selector to build.
+The LMOFreeform adaptive floating-window fork remains a separate project.

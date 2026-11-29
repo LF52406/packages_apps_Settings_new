@@ -82,6 +82,8 @@ import androidx.viewpager.widget.ViewPager;
 import com.google.android.material.tabs.TabLayout;
 import androidx.fragment.app.FragmentPagerAdapter;
 import org.mist.settings.MistSettings;
+import com.mist.freeflow.FreeFlowHome;
+import com.mist.freeflow.FreeFlowStyle;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import java.util.ArrayList;
@@ -143,6 +145,8 @@ public class SettingsHomepageActivity extends FragmentActivity implements
     private boolean mIsTwoPane;
     private TabLayout mTabLayout;
     private ViewPager mViewPager;
+    private FreeFlowHome mFreeFlow;
+    private int mHomeStyle;
     // A regular layout shows icons on homepage, whereas a simplified layout doesn't.
     private boolean mIsRegularLayout = true;
 
@@ -286,12 +290,16 @@ public class SettingsHomepageActivity extends FragmentActivity implements
             return;
         }
 
+        mHomeStyle = FreeFlowStyle.getStyle(this);
+        final boolean freeFlow = mHomeStyle == FreeFlowStyle.STYLE_FREEFLOW
+                && !ActivityEmbeddingUtils.isAlreadyEmbedded(this);
         setupEdgeToEdge();
-        setContentView(R.layout.settings_homepage_container);
+        setContentView(freeFlow ? R.layout.freeflow_homepage
+                : R.layout.settings_homepage_container);
 
         mIsTwoPane = ActivityEmbeddingUtils.isAlreadyEmbedded(this);
 
-        initHomepageContainer();
+        initHomepageContainer(savedInstanceState == null);
         updateHomepageBackground();
 
         if (savedInstanceState == null) {
@@ -391,6 +399,18 @@ public class SettingsHomepageActivity extends FragmentActivity implements
     }
 
     @Override
+    protected void onRestart() {
+        super.onRestart();
+        if (FreeFlowStyle.getStyle(this) != mHomeStyle) {
+            final Intent restart = new Intent(getIntent());
+            restart.setFlags(0);
+            startActivity(restart);
+            finish();
+            overridePendingTransition(0, 0);
+        }
+    }
+
+    @Override
     protected void onStop() {
         super.onStop();
         mAllowUpdateSuggestion = true;
@@ -463,7 +483,8 @@ public class SettingsHomepageActivity extends FragmentActivity implements
                     Insets insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars()
                             | WindowInsetsCompat.Type.displayCutout());
                     // Apply the insets paddings to the view.
-                    v.setPadding(insets.left, 0, insets.right, insets.bottom);
+                    v.setPadding(insets.left, 0, insets.right,
+                            mFreeFlow != null ? 0 : insets.bottom);
 
                     // reset the top padding of search bar container to original top padding
                     // plus insets top.
@@ -472,6 +493,9 @@ public class SettingsHomepageActivity extends FragmentActivity implements
                             R.dimen.search_bar_container_top_padding);
                     container.setPadding(container.getPaddingLeft(), top_padding + insets.top,
                             container.getPaddingRight(), container.getPaddingBottom());
+                    if (mFreeFlow != null) {
+                        mFreeFlow.onInsets(insets.top, insets.bottom);
+                    }
 
                     // Return CONSUMED if you don't want the window insets to keep being
                     // passed down to descendant views.
@@ -494,6 +518,10 @@ public class SettingsHomepageActivity extends FragmentActivity implements
                 }
             });
         }
+    }
+
+    public void showMistInfoSheet() {
+        showBottomSheetDialog();
     }
 
     private void showBottomSheetDialog() {
@@ -893,7 +921,12 @@ public class SettingsHomepageActivity extends FragmentActivity implements
         mMainFragment.reloadHighlightMenuKey();
     }
 
-    private void initHomepageContainer() {
+    private void initHomepageContainer(boolean firstLaunch) {
+        if (findViewById(R.id.ff_grid) != null) {
+            mFreeFlow = new FreeFlowHome(this);
+            mFreeFlow.init(firstLaunch);
+            return;
+        }
         mTabLayout = findViewById(R.id.tab_layout);
         mViewPager = findViewById(R.id.viewPager);
 
